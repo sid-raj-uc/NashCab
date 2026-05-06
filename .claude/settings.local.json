@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 *)",
+      "Bash(pdflatex -interaction=nonstopmode writeup_part1.tex)"
+    ]
+  }
+}

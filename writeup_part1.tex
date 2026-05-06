@@ -1,0 +1,404 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{microtype}
+
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+\title{\textbf{Mean-Field Game for Ride-Sharing: Part 1}\\
+       \large Finite-Horizon Driver Accept/Reject Equilibrium}
+\author{Siddharth Raj \and Aniket Agrawal\\
+        \small MPCS 53810: Algorithmic Game Theory, University of Chicago, Spring 2026}
+\date{}
+
+\begin{document}
+\maketitle
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Overview}
+% ============================================================
+
+We model a ride-sharing platform as a \textbf{Mean-Field Game (MFG)} on a $7\times7$ grid of
+$n = 49$ zones.  Each driver is a strategic agent who, at each discrete time step, decides
+whether to \textbf{accept} or \textbf{reject} a randomly offered ride.  Drivers do not
+proactively reposition---their zone changes only when they complete a ride.
+
+The goal of Part~1 is to find the \textbf{Mean-Field Nash Equilibrium (MFNE)}: a joint policy
+$\pi^*$ such that no single driver can improve their expected total earnings by unilaterally
+deviating, given that all others follow $\pi^*$.  We find this via \textbf{smoothed fictitious
+play}:
+\[
+  \mu^{(0)}
+  \;\xrightarrow{\text{backward induction}}\;
+  \pi^{(0)}
+  \;\xrightarrow{\text{forward sim}}\;
+  \mu^{(1)}
+  \;\to\;\cdots
+\]
+At convergence, $\mu^*$ is \emph{self-consistent}: if every driver plays optimally against
+$\mu^*$, they collectively produce exactly $\mu^*$.
+
+% ============================================================
+\section{Environment}
+% ============================================================
+
+\subsection{Grid and Distances}
+
+The city is a $7\times7$ grid of $n=49$ zones indexed $z = 7r + c$,
+where $r,c\in\{0,\dots,6\}$.  Travel time and fare depend on the
+\textbf{Manhattan distance}:
+\[
+  d(z,z') \;=\; |r_z - r_{z'}| + |c_z - c_{z'}|, \qquad d_{\max} = 12.
+\]
+
+\subsection{Demand Profiles}
+
+At each time step, zone $z$ generates ride requests at rate $X[z]$ rides/step.  The
+per-driver normalized arrival rate is $\lambda[z] = X[z]/N$, with $N=500$ drivers.
+We study three profiles (see \Cref{fig:demand}):
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Profile} & \textbf{Description} & \textbf{Total rides/step} \\
+\midrule
+Hotspot      & Single Gaussian at $(3,3)$: $X[z]=X_{\max}e^{-((r-3)^2+(c-3)^2)/8}$, $X_{\max}=3$ & 64.2  \\
+Uniform      & Constant $X[z]=3$ everywhere                                                         & 147.0 \\
+Two-Hotspot  & Two Gaussians at $(3,3)$ and $(1,5)$, divided by 2                                   & 54.7  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Driver Lifecycle}
+
+At each time step $t$, an idle driver at zone $z$:
+\begin{enumerate}[nosep]
+  \item Receives a ride offer (to random destination $z'\sim\mathrm{Uniform}(Z\setminus\{z\})$)
+        with probability
+        \[
+          p_{\mathrm{offer}}(z,t) \;=\; \min\!\left(1,\;\frac{\lambda[z]}{\mu_{\mathrm{idle}}[z,t]}\right).
+        \]
+  \item \textbf{Accept}: earns $\mathrm{fare}(z,z') = \gamma\cdot d(z,z')$ (with $\gamma=0.5$),
+        is unavailable for $d(z,z')$ steps, arrives idle at $z'$ at time $t+d(z,z')$.
+  \item \textbf{Reject}: remains idle at $z$; the rejected offer is \emph{discarded}
+        (memoryless model).
+\end{enumerate}
+
+The formula $p_{\mathrm{offer}} = \min(1,\lambda/\mu_{\mathrm{idle}})$ captures the
+supply-demand balance: when demand exceeds supply ($\lambda > \mu_{\mathrm{idle}}$),
+every idle driver gets an offer; otherwise only a fraction do.
+
+% ============================================================
+\section{Inner Loop: Backward Induction}
+% ============================================================
+
+Given a \textbf{fixed} mean field $\mu_{\mathrm{idle}}[z,t]$, each driver faces a
+finite-horizon MDP with $T=500$ steps.  We solve it exactly via backward induction.
+
+\subsection{Q-Values and Bellman Update}
+
+\textbf{Terminal condition:} $V(z,T)=0$ for all $z$.
+
+When offered a ride from $z$ to $z'$ at time $t$, with arrival time
+$t_{\mathrm{arr}}=\min(t+d(z,z'),T)$:
+\begin{align}
+  Q_{\mathrm{acc}}(z,z',t) &= \gamma\cdot d(z,z') + V\!\left(z',\,t_{\mathrm{arr}}\right), \\
+  Q_{\mathrm{rej}}(z,t)    &= V(z,\,t+1).
+\end{align}
+
+The cost of accepting a long ride is implicit: the driver loses $d(z,z')-1$ additional idle
+steps, captured by $V(z',t+d)$ vs.\ $V(z,t+1)$.
+
+\subsection{Sigmoid Accept Policy}
+
+To prevent hard policy swings in the outer loop we use a soft policy:
+\[
+  \pi(z,z',t) \;=\; \sigma\!\left(\frac{Q_{\mathrm{acc}}(z,z',t) - Q_{\mathrm{rej}}(z,t)}{\tau}\right),
+  \qquad \tau = 0.1,
+\]
+where $\sigma(x)=1/(1+e^{-x})$.  This closely approximates the greedy threshold at
+convergence while smoothing the outer-loop map.
+
+\subsection{Bellman Update (vectorized over all zones)}
+
+\begin{align}
+  \bar{\pi}(z,t) &= \frac{1}{n-1}\sum_{z'\neq z}\pi(z,z',t), \\[4pt]
+  E_{\mathrm{offered}}(z,t) &= \frac{1}{n-1}\sum_{z'\neq z}
+      \Bigl[\pi(z,z',t)\,Q_{\mathrm{acc}}(z,z',t)
+            + (1-\pi(z,z',t))\,Q_{\mathrm{rej}}(z,t)\Bigr], \\[4pt]
+  V(z,t) &= p_{\mathrm{offer}}(z,t)\,E_{\mathrm{offered}}(z,t)
+             + \bigl(1 - p_{\mathrm{offer}}(z,t)\bigr)\,Q_{\mathrm{rej}}(z,t).
+\end{align}
+
+Self-rides ($z'=z$, $d=0$) are excluded via a diagonal mask to avoid the circular reference
+$V(z,t)=V(z,t)$.  \textbf{Complexity:} $O(T\cdot n^2) = O(500\times49^2)\approx 1.2\times10^6$
+operations; roughly $0.5$\,s per call.
+
+% ============================================================
+\section{Outer Loop: Smoothed Fictitious Play}
+% ============================================================
+
+\subsection{Warm Start}
+
+Initializing $\mu_{\mathrm{idle}}[z,t]=1/n$ for all $(z,t)$ is physically inconsistent: the
+true idle fraction at $t=250$ is $\approx0.68$ for the hotspot profile, not $1.0$---a $4\times$
+error that causes the first backward pass to compute severely wrong $p_{\mathrm{offer}}$ values.
+
+We warm-start by running one forward simulation under an \textbf{always-accept} policy, which
+produces a physically consistent $\mu_{\mathrm{idle}}$ (some fraction of drivers always busy for
+$t>0$).
+
+\subsection{Forward Simulation}
+
+Starting from $\mu_{\mathrm{idle}}[z,0]=1/N$ (uniform), at each step $t$:
+\begin{align}
+  f_{\mathrm{acc}}[z,z',t] &= \frac{\mu_{\mathrm{idle}}[z,t]\cdot p_{\mathrm{offer}}[z,t]\cdot\pi[z,z',t]}{n-1}, \\
+  f_{\mathrm{stay}}[z,t]   &= \mu_{\mathrm{idle}}[z,t] - \sum_{z'} f_{\mathrm{acc}}[z,z',t], \\
+  \mu_{\mathrm{idle}}[z,\,t+1] &\mathrel{+}= f_{\mathrm{stay}}[z,t], \\
+  \mu_{\mathrm{idle}}[z',\,t+d(z,z')] &\mathrel{+}= f_{\mathrm{acc}}[z,z',t].
+\end{align}
+
+\subsection{Convergence Criterion}
+
+After each outer iteration $k$:
+\[
+  \mu^{(k+1)} \;=\; \alpha\,\hat{\mu}^{(k+1)} + (1-\alpha)\,\mu^{(k)},
+  \qquad \alpha = 0.05.
+\]
+Stop when $\|\mu^{(k+1)}-\mu^{(k)}\|_1 < \varepsilon = 0.01$.
+
+\subsection{Algorithm Summary}
+
+\begin{algorithm}[H]
+\caption{MFG Fictitious Play}
+\begin{algorithmic}[1]
+\State $\mu \gets \textsc{AlwaysAcceptForwardSim}(\text{env})$ \Comment{warm start}
+\For{$k = 1, 2, \ldots, K_{\max}$}
+  \State $V, \pi, \bar{\pi} \gets \textsc{BackwardInduction}(\text{env}, \mu)$
+  \State $\hat\mu \gets \textsc{ForwardSimulation}(\text{env}, \pi)$
+  \State $\mu_{\text{new}} \gets \alpha\,\hat\mu + (1-\alpha)\,\mu$
+  \If{$\|\mu_{\text{new}} - \mu\|_1 < \varepsilon$} \textbf{break} \EndIf
+  \State $\mu \gets \mu_{\text{new}}$
+\EndFor
+\State \Return $\mu, V, \pi, \bar\pi$
+\end{algorithmic}
+\end{algorithm}
+
+% ============================================================
+\section{Design Rationale}
+% ============================================================
+
+\paragraph{Backward induction vs.\ Q-learning.}
+With $T=500$ and $n=49$, exact DP is feasible and deterministic.  Q-learning adds per-iteration
+noise that compounds in the outer loop and is unnecessary here.
+
+\paragraph{Sigmoid vs.\ greedy policy.}
+A deterministic threshold policy causes large outer-loop swings (the map becomes non-contractive
+near indifference).  Sigmoid $\tau=0.1$ smooths this while approximating greedy at convergence.
+
+\paragraph{$p_{\mathrm{offer}} = \min(1,\lambda/\mu)$ --- discard on reject.}
+Coupling $p_{\mathrm{offer}}$ to $\bar\pi$ via $\lambda/(\mu\cdot\bar\pi)$ (the ``pool stays''
+model) makes the outer-loop map non-contractive: L1 oscillated between 20--60 and never converged.
+The memoryless discard model gives a stable fixed-point structure with geometric convergence.
+
+\paragraph{Warm start.}
+Without it, the first backward induction uses $p_{\mathrm{offer}}$ values that are off by $3\times$
+at mid-horizon time steps (e.g., center zone at $t=250$: assumed 0.39, true value 1.0), which
+prevents convergence.
+
+% ============================================================
+\section{Experiments and Results}
+% ============================================================
+
+\subsection{Convergence}
+
+All three profiles converge with $\alpha=0.05$ and $\varepsilon=0.01$:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Profile} & \textbf{Iterations to converge} & \textbf{Final L1} \\
+\midrule
+Single Hotspot & 139 & 0.010 \\
+Uniform        &  59 & 0.010 \\
+Two-Hotspot    & 135 & 0.010 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The convergence plot (\Cref{fig:convergence}) shows log-linear L1 decay, consistent with
+geometric convergence at rate $\approx(1-\alpha)^k$.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{outputs/part1/convergence.png}
+  \caption{L1 convergence of the outer fictitious-play loop for all three demand profiles.}
+  \label{fig:convergence}
+\end{figure}
+
+\subsection{Demand Profiles}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/demand_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/demand_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/demand_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Demand $X[z]$ (rides/step) for each profile, shown on the $7\times7$ grid.}
+  \label{fig:demand}
+\end{figure}
+
+\subsection{Equilibrium Idle Distribution}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/heatmap_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/heatmap_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/heatmap_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Time-averaged equilibrium idle fraction $\bar\mu_{\mathrm{idle}}[z]$ for each profile.
+           Hotspot concentrates idle drivers at the edges; uniform is spatially flat; two-hotspot
+           shows two local minima.}
+  \label{fig:heatmap}
+\end{figure}
+
+\subsection{Value Function}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/value_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/value_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{outputs/part1/value_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Equilibrium value function $V(z, t=0)$: expected total earnings for a driver starting
+           idle at zone $z$ at time $0$.  Center zones have higher value under hotspot demand.}
+  \label{fig:value}
+\end{figure}
+
+\subsection{Scenario 1: Single Hotspot}
+
+\textbf{Converged at iteration 139.}
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Zone type} & \textbf{Time-avg $\mu_{\mathrm{idle}}$} & \textbf{$\bar\pi$ at $t=0$} & \textbf{$p_{\mathrm{offer}}$ (avg $\mu$)} \\
+\midrule
+Center $(3,3)$ & 0.0055 (min) & 0.746 (selective)  & 1.0 (demand $>$ supply) \\
+Mid ring       & 0.006--0.015 & 0.74--0.94         & $\approx1.0\to{<}1.0$  \\
+Edges          & 0.0175 (max) & 0.95--1.0           & $<1.0$                 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \textbf{Center}: demand exceeds supply ($\lambda > \mu_{\mathrm{idle}}$), so every idle
+        driver gets an offer.  Drivers are selective (accept only 75\% of rides) because accepting
+        a long ride to the periphery sacrifices high-value future opportunities.
+  \item \textbf{Edges}: supply exceeds demand; offers are rare, so drivers accept everything.
+  \item The \textbf{mean-accept gradient} from corners (1.0) to center (0.75) captures strategic
+        selectivity: drivers near the hotspot set higher thresholds because the opportunity cost
+        of a peripheral trip is large.
+  \item Busy fraction: \textbf{31.9\%}.\quad Approximate $\mathbf{PoA \approx 1.37}$---selfish
+        rejection costs roughly 27\% of social welfare.
+\end{itemize}
+
+\subsection{Scenario 2: Uniform Demand}
+
+\textbf{Converged at iteration 59.}
+
+Total demand (147 rides/step) far exceeds driver capacity.  $p_{\mathrm{offer}}=1$ everywhere.
+Equilibrium is perfectly symmetric: $\mu_{\mathrm{idle}}[z]\approx 0.0045$ for all $z$.
+$\mathbf{PoA \approx 1.01}$---with homogeneous demand and excess supply of rides, selfish
+behavior is nearly socially optimal because all destinations are equivalent and no spatial
+selectivity gradient exists.
+
+\subsection{Scenario 3: Two Hotspots}
+
+\textbf{Converged at iteration 135.}
+
+Two demand peaks at $(3,3)$ and $(1,5)$.  Equilibrium concentrates idle drivers near both
+hotspots; inland zones accumulate surplus idle drivers.
+$\mathbf{PoA \approx 1.40}$---two competing hotspots slightly increase strategic selectivity
+compared to the single-hotspot case because drivers must choose which demand center to serve.
+
+\subsection{Summary Statistics}
+
+\begin{center}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Profile} & \textbf{Busy frac.} & \textbf{$\mu_{\min}$} & \textbf{$\mu_{\max}$} & \textbf{$W_{\mathrm{MFNE}}$} & \textbf{$W_{\mathrm{opt}}$} & \textbf{PoA} \\
+\midrule
+Hotspot     & 31.9\% & 0.0055 & 0.0175 & ---   & ---   & $\approx1.37$ \\
+Uniform     & 78.0\% & 0.0045 & 0.0045 & ---   & ---   & $\approx1.01$ \\
+Two-Hotspot & ---    & ---    & ---    & ---   & ---   & $\approx1.40$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+($W_{\mathrm{opt}}$ in Part~1 is approximated as $W_{\mathrm{opt}}\approx N\sum_t\sum_z
+\min(\lambda[z],\mu_{\mathrm{idle}}[z,t])$; the exact LP social optimum will be computed in
+Part~2.)
+
+% ============================================================
+\section{Implementation Summary}
+% ============================================================
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Component} & \textbf{File} & \textbf{Key choice} \\
+\midrule
+Grid, distance, demand, fare  & \texttt{env.py}        & Gaussian profile; Manhattan dist; $\gamma=0.5$ \\
+Inner MDP solve               & \texttt{tabular\_rl.py} & Backward induction (exact, finite-horizon) \\
+Policy extraction             & \texttt{tabular\_rl.py} & Sigmoid $\tau=0.1$; diagonal mask for self-rides \\
+Warm start                    & \texttt{mfg.py}        & Always-accept forward simulation \\
+Forward flow simulation       & \texttt{mfg.py}        & \texttt{np.add.at} scatter for ride completions \\
+Outer loop                    & \texttt{mfg.py}        & Smoothed fictitious play $\alpha=0.05$, $\varepsilon=0.01$ \\
+Experiments + plots           & \texttt{run\_part1.py} & 3 demand profiles; convergence + heatmaps \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\bigskip
+\noindent\textit{Part~2 (Price of Anarchy + Finite-$N$ Validation) and Part~3 (Mechanism Design) to follow.}
+
+\end{document}
