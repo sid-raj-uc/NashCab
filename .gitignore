@@ -1,0 +1,27 @@
+# Virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS metadata
+.DS_Store
+
+# Claude Code local settings
+.claude/
+
+# Raw TLC parquet data (~5.5 GB — download with extract_march.py)
+phase2/tlc/
+
+# Processed numpy arrays (reproducible from extract_march.py)
+phase2/data/
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.toc
+*.out
+*.synctex.gz
+writeup_final.pdf

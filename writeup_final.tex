@@ -1,0 +1,685 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+\title{\textbf{Mean-Field Game for Ride-Sharing}\\
+       \large From Synthetic Grid to Real NYC Data}
+\author{Siddharth Raj \quad Aniket Agrawal\\
+        \small MPCS 53810: Algorithmic Game Theory, University of Chicago, Spring 2026}
+\date{}
+
+\begin{document}
+\maketitle
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Overview}
+% ============================================================
+
+We model a ride-sharing platform as a \textbf{Mean-Field Game (MFG)} in which each driver is
+a strategic agent who, at each discrete time step, decides whether to \textbf{accept} or
+\textbf{reject} a randomly offered ride.  Drivers do not proactively reposition --- their zone
+changes only when they complete a ride.
+
+The project proceeds in two phases:
+
+\begin{itemize}[nosep]
+  \item \textbf{Phase 1} (\S\ref{sec:phase1}): a synthetic $7\times7$ grid city with three
+        stylized demand profiles (single hotspot, uniform, two-hotspot).  The goal is to build
+        and validate the core MFG machinery.
+  \item \textbf{Phase 2} (\S\ref{sec:phase2}): the same algorithm re-run on one real day of
+        NYC Uber/Lyft data (March~11, 2025), with all synthetic assumptions replaced by
+        parameters extracted from TLC trip records.
+\end{itemize}
+
+In both phases we find the \textbf{Mean-Field Nash Equilibrium (MFNE)}: a joint policy $\pi^*$
+such that no driver can improve expected total earnings by unilaterally deviating, given that
+all others follow $\pi^*$.  We find this via \textbf{smoothed fictitious play}:
+\[
+  \mu^{(0)}
+  \;\xrightarrow{\text{backward induction}}\;
+  \pi^{(0)}
+  \;\xrightarrow{\text{forward sim}}\;
+  \mu^{(1)}
+  \;\to\;\cdots
+\]
+At convergence, $\mu^*$ is \emph{self-consistent}: if every driver plays optimally against
+$\mu^*$, they collectively produce exactly $\mu^*$.
+
+% ============================================================
+\newpage
+\section{Phase 1: Synthetic Grid City}
+\label{sec:phase1}
+% ============================================================
+
+\subsection{Environment}
+
+\subsubsection{Grid and Distances}
+
+The city is a $7\times7$ grid of $n=49$ zones indexed $z = 7r + c$,
+where $r,c\in\{0,\dots,6\}$.  Travel time and fare depend on the
+\textbf{Manhattan distance}:
+\[
+  d(z,z') \;=\; |r_z - r_{z'}| + |c_z - c_{z'}|, \qquad d_{\max} = 12.
+\]
+
+\subsubsection{Demand Profiles}
+
+At each time step, zone $z$ generates ride requests at rate $X[z]$ rides/step.  The
+per-driver normalized arrival rate is $\lambda[z] = X[z]/N$, with $N=500$ drivers.
+We study three profiles (see \\ref{fig:demand_p1}):
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Profile} & \textbf{Description} & \textbf{Total rides/step} \\
+\midrule
+Hotspot      & Single Gaussian at $(3,3)$: $X[z]=X_{\max}e^{-((r-3)^2+(c-3)^2)/8}$, $X_{\max}=3$ & 64.2  \\
+Uniform      & Constant $X[z]=3$ everywhere                                                         & 147.0 \\
+Two-Hotspot  & Two Gaussians at $(3,3)$ and $(1,5)$, divided by 2                                   & 54.7  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/demand_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/demand_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/demand_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Demand $X[z]$ (rides/step) for each profile, shown on the $7\times7$ grid.}
+  \label{fig:demand_p1}
+\end{figure}
+
+\subsubsection{Driver Lifecycle}
+
+At each time step $t$, an idle driver at zone $z$:
+\begin{enumerate}[nosep]
+  \item Receives a ride offer (to random destination $z'\sim\mathrm{Uniform}(Z\setminus\{z\})$)
+        with probability
+        \[
+          p_{\mathrm{offer}}(z,t) \;=\; \min\!\left(1,\;\frac{\lambda[z]}{\mu_{\mathrm{idle}}[z,t]}\right).
+        \]
+  \item \textbf{Accept}: earns $\mathrm{fare}(z,z') = \gamma\cdot d(z,z')$ (with $\gamma=0.5$),
+        is unavailable for $d(z,z')$ steps, arrives idle at $z'$ at time $t+d(z,z')$.
+  \item \textbf{Reject}: remains idle at $z$; the rejected offer is discarded (memoryless).
+\end{enumerate}
+
+% ============================================================
+\subsection{Inner Loop: Backward Induction}
+% ============================================================
+
+Given a \textbf{fixed} mean field $\mu_{\mathrm{idle}}[z,t]$, each driver faces a
+finite-horizon MDP with $T=500$ steps solved via backward induction.
+
+\subsubsection{Q-Values and Bellman Update}
+
+\textbf{Terminal condition:} $V(z,T)=0$ for all $z$.
+
+When offered a ride from $z$ to $z'$ at time $t$, with $t_{\mathrm{arr}}=\min(t+d(z,z'),T)$:
+\begin{align}
+  Q_{\mathrm{acc}}(z,z',t) &= \gamma\cdot d(z,z') + V\!\left(z',\,t_{\mathrm{arr}}\right), \\
+  Q_{\mathrm{rej}}(z,t)    &= V(z,\,t+1).
+\end{align}
+
+\subsubsection{Sigmoid Accept Policy}
+
+To prevent hard policy swings in the outer loop we use a soft policy:
+\[
+  \pi(z,z',t) \;=\; \sigma\!\left(\frac{Q_{\mathrm{acc}}(z,z',t) - Q_{\mathrm{rej}}(z,t)}{\tau}\right),
+  \qquad \tau = 0.1.
+\]
+
+\subsubsection{Bellman Update}
+
+\begin{align}
+  \bar{\pi}(z,t) &= \frac{1}{n-1}\sum_{z'\neq z}\pi(z,z',t), \\[4pt]
+  E_{\mathrm{offered}}(z,t) &= \frac{1}{n-1}\sum_{z'\neq z}
+      \Bigl[\pi(z,z',t)\,Q_{\mathrm{acc}}(z,z',t)
+            + (1-\pi(z,z',t))\,Q_{\mathrm{rej}}(z,t)\Bigr], \\[4pt]
+  V(z,t) &= p_{\mathrm{offer}}(z,t)\,E_{\mathrm{offered}}(z,t)
+             + \bigl(1 - p_{\mathrm{offer}}(z,t)\bigr)\,Q_{\mathrm{rej}}(z,t).
+\end{align}
+
+\textbf{Complexity:} $O(T\cdot n^2) = O(500\times49^2)\approx 1.2\times10^6$ operations;
+roughly $0.5$\,s per call.
+
+% ============================================================
+\subsection{Outer Loop: Smoothed Fictitious Play}
+% ============================================================
+
+\subsubsection{Warm Start}
+
+Initializing $\mu_{\mathrm{idle}}[z,t]=1/n$ is physically inconsistent.  We warm-start by
+running one forward simulation under an \textbf{always-accept} policy, which produces a
+physically consistent $\mu_{\mathrm{idle}}$ trajectory.
+
+\subsubsection{Forward Simulation}
+
+Starting from $\mu_{\mathrm{idle}}[z,0]=1/N$ (uniform), at each step $t$:
+\begin{align}
+  f_{\mathrm{acc}}[z,z',t] &= \frac{\mu_{\mathrm{idle}}[z,t]\cdot p_{\mathrm{offer}}[z,t]\cdot\pi[z,z',t]}{n-1}, \\
+  f_{\mathrm{stay}}[z,t]   &= \mu_{\mathrm{idle}}[z,t] - \sum_{z'} f_{\mathrm{acc}}[z,z',t], \\
+  \mu_{\mathrm{idle}}[z,\,t+1] &\mathrel{+}= f_{\mathrm{stay}}[z,t], \\
+  \mu_{\mathrm{idle}}[z',\,t+d(z,z')] &\mathrel{+}= f_{\mathrm{acc}}[z,z',t].
+\end{align}
+
+\subsubsection{Convergence Criterion}
+
+After each outer iteration $k$:
+\[
+  \mu^{(k+1)} \;=\; \alpha\,\hat{\mu}^{(k+1)} + (1-\alpha)\,\mu^{(k)},
+  \qquad \alpha = 0.05.
+\]
+Stop when $\|\mu^{(k+1)}-\mu^{(k)}\|_1 < \varepsilon = 0.01$.
+
+\subsubsection{Algorithm Summary}
+
+\begin{center}
+\fbox{\begin{minipage}{0.88\textwidth}
+\textbf{Algorithm 1: MFG Fictitious Play (Phase 1)}\\[4pt]
+1.\ $\mu \leftarrow \textsc{AlwaysAcceptForwardSim}(\text{env})$ \hfill\textit{warm start}\\
+2.\ \textbf{for} $k = 1, 2, \ldots, K_{\max}$:\\
+\hspace*{1.5em}a.\ $V, \pi, \bar{\pi} \leftarrow \textsc{BackwardInduction}(\text{env}, \mu)$\\
+\hspace*{1.5em}b.\ $\hat\mu \leftarrow \textsc{ForwardSimulation}(\text{env}, \pi)$\\
+\hspace*{1.5em}c.\ $\mu_{\text{new}} \leftarrow \alpha\,\hat\mu + (1-\alpha)\,\mu$\\
+\hspace*{1.5em}d.\ \textbf{if} $\|\mu_{\text{new}} - \mu\|_1 < \varepsilon$: \textbf{break}\\
+\hspace*{1.5em}e.\ $\mu \leftarrow \mu_{\text{new}}$\\
+3.\ \textbf{return} $\mu, V, \pi, \bar\pi$
+\end{minipage}}
+\end{center}
+
+% ============================================================
+\subsection{Phase 1 Results}
+% ============================================================
+
+\subsubsection{Convergence}
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Profile} & \textbf{Iterations} & \textbf{Final L1} \\
+\midrule
+Single Hotspot & 139 & 0.010 \\
+Uniform        &  59 & 0.010 \\
+Two-Hotspot    & 135 & 0.010 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{phase1/outputs/part1/convergence.png}
+  \caption{L1 convergence of the outer fictitious-play loop for all three demand profiles.
+           Log-linear decay is consistent with geometric convergence at rate $\approx(1-\alpha)^k$.}
+  \label{fig:convergence_p1}
+\end{figure}
+
+\subsubsection{Equilibrium Idle Distribution}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/heatmap_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/heatmap_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/heatmap_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Time-averaged equilibrium idle fraction $\bar\mu_{\mathrm{idle}}[z]$.
+           Hotspot demand concentrates idle drivers at the edges (center fully occupied);
+           uniform demand produces a spatially flat distribution.}
+  \label{fig:heatmap_p1}
+\end{figure}
+
+\subsubsection{Value Function}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/value_hotspot.png}
+    \caption{Single Hotspot}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/value_uniform.png}
+    \caption{Uniform}
+  \end{subfigure}
+  \begin{subfigure}[b]{0.32\textwidth}
+    \includegraphics[width=\textwidth]{phase1/outputs/part1/value_two_hotspot.png}
+    \caption{Two-Hotspot}
+  \end{subfigure}
+  \caption{Equilibrium value function $V(z, t=0)$: expected total earnings starting idle at zone
+           $z$.  Center zones have higher value under hotspot demand due to higher offer rates.}
+  \label{fig:value_p1}
+\end{figure}
+
+\subsubsection{Summary Statistics}
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Profile} & \textbf{Busy frac.} & \textbf{$\mu_{\min}$} & \textbf{$\mu_{\max}$} & \textbf{PoA} \\
+\midrule
+Single Hotspot & 31.9\% & 0.0055 & 0.0175 & $\approx1.37$ \\
+Uniform        & 78.0\% & 0.0045 & 0.0045 & $\approx1.01$ \\
+Two-Hotspot    & ---    & ---    & ---    & $\approx1.40$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Single Hotspot.} Center zone has $p_{\mathrm{offer}}=1.0$ (demand exceeds supply);
+drivers are selective ($\bar\pi\approx0.75$) because a peripheral trip sacrifices future
+high-value opportunities.  Edge zones have $p_{\mathrm{offer}}<1$; drivers accept everything.
+PoA $\approx 1.37$: selfish rejection costs $\sim27\%$ of social welfare.
+
+\paragraph{Uniform.} Demand everywhere is homogeneous, so all destinations are equivalent and
+no spatial selectivity gradient exists.  PoA $\approx1.01$ --- selfish behavior is nearly
+socially optimal.
+
+\paragraph{Two-Hotspot.} Two competing demand centers slightly increase strategic selectivity
+over the single-hotspot case (drivers must choose which center to serve).  PoA $\approx1.40$.
+
+% ============================================================
+\newpage
+\section{Phase 2: Real NYC Data (March 11, 2025)}
+\label{sec:phase2}
+% ============================================================
+
+\subsection{Motivation}
+
+Phase~1 validated the core MFG machinery on a controlled environment.  Phase~2 replaces
+every synthetic assumption --- zones, demand, fares, durations, destination distributions,
+driver count, initial distribution --- with parameters extracted from one full day of real
+Uber/Lyft trip records.
+
+% ============================================================
+\subsection{Data and Preprocessing}
+% ============================================================
+
+\subsubsection{Dataset}
+
+We use the NYC TLC \textbf{HVFHV} (High-Volume For-Hire Vehicle) dataset for 2025,
+which covers all Uber and Lyft trips.  The fields used are:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Field} & \textbf{Usage} \\
+\midrule
+\texttt{pickup\_datetime}  & floored to the minute $\to$ time index $t$ \\
+\texttt{dropoff\_datetime} & floored to the minute $\to$ used to compute trip duration \\
+\texttt{PULocationID}      & origin zone $z$ \\
+\texttt{DOLocationID}      & destination zone $z'$ \\
+\texttt{driver\_pay}       & fare for computing $\mathtt{fare\_mat}[z,z']$ \\
+\texttt{trip\_time}        & duration for computing $\mathtt{duration\_mat}[z,z']$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Day chosen:} Tuesday March~11, 2025 --- a plain weekday with no holidays or events.
+
+\subsubsection{Processed Tensors}
+
+\begin{center}
+\begin{tabular}{p{3.2cm}p{9.5cm}}
+\toprule
+\textbf{Tensor} & \textbf{Description} \\
+\midrule
+$X[z,t]$ &
+  Number of trips starting at zone $z$ at minute $t$.
+  This is \emph{observed (fulfilled)} demand --- rides never taken do not appear in the TLC
+  data and are not modelled.  Shape: $259\times1440$. \\[4pt]
+$\mathtt{fare\_mat}[z,z']$ &
+  Median \texttt{driver\_pay} for trips $z\to z'$.
+  Citywide median used as fallback for zone pairs with no recorded trips.
+  Shape: $259\times259$. \\[4pt]
+$\mathtt{duration\_mat}[z,z']$ &
+  Median \texttt{trip\_time} in minutes, minimum 1.
+  Shape: $259\times259$, integer. \\[4pt]
+$P_{\mathrm{dest}}[z,z']$ &
+  Empirical O-D probability: fraction of trips from $z$ that went to $z'$.
+  Replaces the uniform $1/(n-1)$ assumption from Phase~1.
+  Uniform fallback for zones with no outgoing trips.  Shape: $259\times259$. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Total trips on March~11:} 589,841 across \textbf{259 active TLC zones}
+(4 of 263 zones had zero activity).
+
+\subsubsection{Driver Count Estimation}
+
+We do not observe the total number of active drivers directly.  We estimate from the data:
+\[
+  \text{trips/min} \;=\; \frac{589{,}841}{1440} \;\approx\; 409.6,
+  \qquad
+  N_{\text{on trip}} \;=\; \text{trips/min} \times \text{median trip duration},
+  \qquad
+  N \;=\; \frac{N_{\text{on trip}}}{0.6}.
+\]
+The 0.6 is an assumed utilization rate (drivers on a trip $\sim60\%$ of the time).
+This gives $\mathbf{N = 10{,}979}$ total drivers.
+
+\subsubsection{Initial Driver Distribution}
+
+Drivers are placed proportional to total daily pickups per zone:
+\[
+  \mu_{\mathrm{idle}}[z, 0] \;=\; \frac{\text{total\_pickups}[z]}{\sum_{z'}\text{total\_pickups}[z']}.
+\]
+Zones with more rides attract more starting drivers; everything after $t=0$ is determined by the model.
+
+% ============================================================
+\subsection{Model Extensions over Phase 1}
+% ============================================================
+
+\subsubsection{Ride Pool with Expiry}
+
+In Phase~1, a rejected ride is immediately discarded.  In Phase~2 a ride not accepted in
+minute $t$ is re-offered in $t+1$, and expires after \textbf{5 minutes}:
+\[
+  R[z,t] \;=\; X[z,t] \;+\; \text{unaccepted rides of age } 1,2,3,4 \text{ from earlier minutes}.
+\]
+Age-4 rides are discarded at the end of minute $t$.  Rides are tracked in 5 age cohorts.
+
+The offer probability becomes:
+\[
+  p_{\mathrm{offer}}(z,t) \;=\; \min\!\left(1,\;\frac{R[z,t]}{\mu_{\mathrm{idle}}[z,t]\cdot N}\right).
+\]
+
+\subsubsection{Empirical Destination Distribution}
+
+Phase~1 drew destinations uniformly from all other zones.  Phase~2 weights by the empirical
+O-D matrix:
+\[
+  \pi_{\text{mean\_accept}}(z,t)
+  \;=\; \sum_{z'} P_{\mathrm{dest}}[z,z'] \cdot \pi(z,z',t).
+\]
+This reflects that, for example, most trips from JFK go to Manhattan rather than the outer boroughs.
+
+\subsubsection{Real Fares and Durations}
+
+\[
+  Q_{\mathrm{acc}}(z,z',t) \;=\; \mathtt{fare\_mat}[z,z'] \;+\; V\!\bigl(z',\;t + \mathtt{duration\_mat}[z,z']\bigr).
+\]
+No synthetic fare rate or Manhattan distance approximation.
+
+% ============================================================
+\subsection{Phase 2 Algorithm}
+% ============================================================
+
+The outer loop structure is identical to Phase~1 but with updated hyperparameters and a
+smoothed ride pool:
+
+\begin{center}
+\fbox{\begin{minipage}{0.88\textwidth}
+\textbf{Algorithm 2: MFG Fictitious Play (Phase 2)}\\[4pt]
+1.\ $\mu, R \leftarrow \textsc{AlwaysAcceptWarmStart}(\text{env})$\\
+2.\ \textbf{for} $k = 1, 2, \ldots, 500$:\\
+\hspace*{1.5em}a.\ $V, \pi, \bar{\pi} \leftarrow \textsc{BackwardInduction}(\text{env}, \mu, R)$\\
+\hspace*{1.5em}b.\ $\hat\mu, \hat{R} \leftarrow \textsc{ForwardSimulation}(\text{env}, \pi)$\\
+\hspace*{1.5em}c.\ $\mu_{\text{new}} \leftarrow 0.02\,\hat\mu + 0.98\,\mu$\\
+\hspace*{1.5em}d.\ $R_{\text{new}}  \leftarrow 0.02\,\hat{R}  + 0.98\,R$\\
+\hspace*{1.5em}e.\ \textbf{if} $\|\mu_{\text{new}} - \mu\|_1 < 1.0$: \textbf{break}\\
+\hspace*{1.5em}f.\ $\mu \leftarrow \mu_{\text{new}}$;\ $R \leftarrow R_{\text{new}}$\\
+3.\ \textbf{return} $\mu, R, V, \pi, \bar\pi$
+\end{minipage}}
+\end{center}
+
+\paragraph{Hyperparameter choices.}
+
+\begin{itemize}[nosep]
+  \item $\alpha = 0.02$ (vs.\ 0.05 in Phase~1): smaller step needed because real demand
+        is spikier; $\alpha=0.05$ caused L1 to oscillate between 1.18--1.42 at iteration 84
+        and never converge.
+  \item $\varepsilon = 1.0$ (vs.\ 0.01 in Phase~1): tighter thresholds failed due to a
+        natural noise floor from integer-valued demand $X[z,t]$.  With 259 zones $\times$
+        1440 minutes $= 373{,}000$ entries, $\varepsilon=1.0$ corresponds to an average
+        per-entry difference of $\approx2.7\times10^{-6}$ --- genuinely tight.
+  \item $\tau = 0.1$ (same as Phase~1).
+\end{itemize}
+
+\textbf{Complexity per iteration:}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Operation & Cost \\
+\midrule
+Backward induction & $O(T\times n^2) = O(1440\times259^2)\approx 97\text{M ops}$ \\
+Forward simulation & same \\
+Memory ($\pi$ tensor) & $259\times259\times1440\times4\text{ bytes}\approx 390\text{ MB}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ============================================================
+\subsection{Phase 2 Results}
+% ============================================================
+
+\subsubsection{Convergence}
+
+The outer loop converged at \textbf{iteration 166} with final $\|\cdot\|_1 = 0.98$.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{phase2/outputs/convergence.png}
+  \caption{L1 convergence of the Phase~2 outer loop on March~11, 2025 data.
+           Slow initial decay reflects the $\alpha=0.02$ step size; the system reaches
+           $\varepsilon=1.0$ at iteration 166.}
+  \label{fig:convergence_p2}
+\end{figure}
+
+\subsubsection{Equilibrium Idle Distribution}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{phase2/outputs/heatmap_mu.png}
+  \caption{Time-averaged equilibrium idle fraction across all 259 TLC zones, sorted by value.
+           \textbf{Zone~132 (JFK Airport)} emerges as the zone with the highest idle fraction ---
+           drivers queue there waiting for high-fare Manhattan runs, a well-known real-world
+           phenomenon.  Midtown and LGA zones have very low idle fractions (high demand,
+           drivers turn over quickly).}
+  \label{fig:heatmap_p2}
+\end{figure}
+
+\subsubsection{Idle Fraction Over the Day}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{phase2/outputs/idle_over_day.png}
+  \caption{Citywide average idle fraction by hour of day.  The morning rush (7--9am) and
+           evening rush (5--8pm) show the lowest idle fractions as demand spikes.
+           The 3am trough has the most idle drivers.}
+  \label{fig:idle_p2}
+\end{figure}
+
+\subsubsection{Value Function}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{phase2/outputs/value_function.png}
+  \caption{Equilibrium value $V(z,t=0)$ --- expected earnings over the full day for a driver
+           starting idle at zone $z$.  Airport zones (JFK, LGA) and Midtown have the highest
+           values at $t=0$, consistent with high demand and high fares.}
+  \label{fig:value_p2}
+\end{figure}
+
+\subsubsection{Acceptance Rate Over the Day}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{phase2/outputs/acceptance_rate.png}
+  \caption{Citywide mean acceptance rate by hour.  Drivers are most selective during the
+           morning and evening rush hours when many rides are available and they can afford
+           to reject unfavorable destinations.  Late-night acceptance approaches 1.0 as
+           rides become scarce.}
+  \label{fig:accept_p2}
+\end{figure}
+
+\subsubsection{Equilibrium Summary}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Active zones            & 259 (4 TLC zones had zero activity) \\
+Total drivers $N$       & 10,979 \\
+Total rides (demand)    & 589,841 \\
+Convergence             & 166 iterations, $\|\cdot\|_1 = 0.98$ \\
+$\alpha$                & 0.02 \\
+$\varepsilon$           & 1.0 \\
+Avg busy fraction       & 61.6\% \\
+Citywide mean\_accept   & 0.763 \\
+Peak idle zone          & 132 (JFK Airport, Queens) \\
+\textbf{PoA}            & \textbf{1.52} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Busy fraction (61.6\%).}
+Matches the 60\% utilization assumption used to estimate $N$ --- the model is internally consistent.
+
+\paragraph{Acceptance rate (76.3\%).}
+Drivers reject $\sim24\%$ of offered rides.  This occurs primarily in high-demand zones where
+drivers anticipate better offers.
+
+\paragraph{JFK as peak idle zone.}
+JFK (zone~132) has the highest time-averaged idle fraction despite LaGuardia (zone~138) having
+more total pickups.  Drivers strategically queue at JFK for high-fare long-haul trips to
+Manhattan ($\sim\$45$--$\$60$), accepting longer expected wait times in exchange for higher
+expected earnings.  This is a well-documented real-world phenomenon --- the TLC actually
+maintains a designated driver holding lot at JFK.
+
+\paragraph{Price of Anarchy (1.52).}
+\[
+  \mathrm{PoA} \;=\; \frac{W_{\mathrm{opt}}}{W_{\mathrm{MFNE}}} \;=\; 1.52,
+\]
+where $W_{\mathrm{opt}}$ is the number of rides matched by a central planner assigning
+every idle driver optimally, and $W_{\mathrm{MFNE}}$ is the rides matched at the selfish
+Nash equilibrium.  A PoA of 1.52 means \textbf{the selfish equilibrium delivers only 66\%
+of the socially optimal matching} --- a 34\% welfare loss purely from strategic behavior.
+Concretely, drivers cluster at JFK and Midtown awaiting high fares while outer-borough zones
+are underserved.
+
+% ============================================================
+\newpage
+\section{Phase 1 vs.\ Phase 2: Comparison}
+\label{sec:compare}
+% ============================================================
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Dimension} & \textbf{Phase 1} & \textbf{Phase 2} \\
+\midrule
+Zones               & $7\times7 = 49$ synthetic   & 259 real TLC zones \\
+Time horizon        & $T=500$ steps               & $T=1440$ minutes (1 day) \\
+Demand $X[z,t]$     & Gaussian hotspot (stationary) & Real trip counts (time-varying) \\
+Fare                & $\gamma\cdot d(z,z')$, $\gamma=0.5$ & Median \texttt{driver\_pay} from data \\
+Duration            & Manhattan distance / fixed speed & Median \texttt{trip\_time} from data \\
+Destination dist.   & Uniform $1/(n-1)$           & Empirical O-D matrix $P_{\mathrm{dest}}$ \\
+Ride persistence    & Discard on reject           & 5-minute pool with age cohorts \\
+Driver count        & $N=500$ (chosen)            & $N=10{,}979$ (estimated from data) \\
+Initial $\mu_0$     & Uniform $1/N$               & Proportional to daily pickups \\
+$\alpha$            & 0.05                        & 0.02 \\
+$\varepsilon$       & 0.01                        & 1.0 \\
+Iterations          & 59--139                     & 166 \\
+Busy fraction       & 31.9\% (hotspot)            & 61.6\% \\
+PoA                 & $\approx1.37$ (hotspot)     & \textbf{1.52} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Why is the real-world PoA higher?}
+
+Phase~1's synthetic demand is a smooth Gaussian that varies gently across space.  Real NYC
+demand is far spikier --- airports, Midtown, and a few Brooklyn neighborhoods generate an
+outsized fraction of all rides.  This spatial concentration creates stronger incentives for
+drivers to cluster, widening the gap between the selfish equilibrium and the social optimum.
+
+\paragraph{Why does Phase~2 need a smaller $\alpha$ and larger $\varepsilon$?}
+
+Real demand $X[z,t]$ is integer-valued and non-smooth.  This creates a natural noise floor
+in the forward simulation: even at equilibrium, consecutive iterations differ by $\sim1.0$ in
+L1 due to rounding effects.  A larger $\alpha$ amplifies this noise and causes oscillation.
+The $\varepsilon=1.0$ threshold is calibrated to this noise floor --- it represents genuine
+convergence, not a loose stopping criterion.
+
+% ============================================================
+\section{Design Rationale}
+% ============================================================
+
+\paragraph{Backward induction vs.\ Q-learning.}
+With finite $T$ and moderate $n$, exact DP is deterministic and fast.  Q-learning adds
+per-iteration noise that compounds in the outer loop and offers no advantage when the
+transition dynamics are known exactly.
+
+\paragraph{Sigmoid vs.\ greedy policy.}
+A deterministic threshold policy causes large outer-loop swings (the map becomes non-contractive
+near indifference).  Sigmoid $\tau=0.1$ smooths this while approximating the greedy threshold
+at convergence.
+
+\paragraph{$p_{\mathrm{offer}} = \min(1, R/(\mu N))$ --- discard on reject (Phase~1).}
+Coupling $p_{\mathrm{offer}}$ to $\bar\pi$ via $R/(\mu\bar\pi N)$ (pool stays model) makes
+the outer-loop map non-contractive: L1 oscillated between 20--60 and never converged.
+
+\paragraph{5-minute ride pool (Phase~2).}
+The memoryless discard model from Phase~1 is unrealistic for real data.  The 5-minute pool
+is a modeling choice that reflects typical platform behavior (rides do not persist indefinitely
+but do give drivers a brief window to accept).
+
+\paragraph{Warm start.}
+Without it, the first backward pass uses $p_{\mathrm{offer}}$ values that are $3\times$
+wrong at mid-horizon, which prevents convergence from any reasonable initialization.
+
+% ============================================================
+\section{Implementation}
+% ============================================================
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Component} & \textbf{File} & \textbf{Key choice} \\
+\midrule
+\multicolumn{3}{l}{\textit{Phase 1}} \\
+Grid, demand, fare          & \texttt{phase1/env.py}            & Gaussian; Manhattan dist; $\gamma=0.5$ \\
+Backward induction          & \texttt{phase1/tabular\_rl.py}    & Exact finite-horizon DP \\
+Outer loop + forward sim    & \texttt{phase1/mfg.py}            & Fictitious play $\alpha=0.05$, $\varepsilon=0.01$ \\
+Experiments + plots         & \texttt{phase1/run\_part1.py}     & 3 demand profiles \\
+\midrule
+\multicolumn{3}{l}{\textit{Phase 2}} \\
+Data extraction             & \texttt{phase2/extract\_march.py} & March 11 filter; floor to minute \\
+Real environment            & \texttt{phase2/env\_real.py}      & Load preprocessed \texttt{.npy} tensors \\
+Backward induction          & \texttt{phase2/tabular\_rl\_real.py} & $P_{\mathrm{dest}}$, real fares/durations \\
+Outer loop + forward sim    & \texttt{phase2/mfg\_real.py}      & 5-cohort ride pool; $\alpha=0.02$, $\varepsilon=1.0$ \\
+Experiments + plots         & \texttt{phase2/run\_phase2.py}    & March 11; 5 output plots \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
