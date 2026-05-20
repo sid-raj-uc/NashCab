@@ -24,4 +24,4 @@ phase2/data/
 *.toc
 *.out
 *.synctex.gz
-writeup_final.pdf
+.gitignore
