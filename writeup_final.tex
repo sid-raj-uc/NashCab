@@ -58,6 +58,39 @@ all others follow $\pi^*$.  We find this via \textbf{smoothed fictitious play}:
 At convergence, $\mu^*$ is \emph{self-consistent}: if every driver plays optimally against
 $\mu^*$, they collectively produce exactly $\mu^*$.
 
+\subsection*{Intuition: What is an MFNE?}
+
+A Nash equilibrium is a state where no player wants to change their strategy, given what
+everyone else is doing.  In a standard $N$-player game this requires tracking every other
+player individually.  The \emph{mean-field} simplification replaces the crowd of $N$ other
+drivers with a single aggregate object --- the distribution $\mu(z,t)$ of idle drivers across
+zones and time --- which a single driver takes as given when optimizing.
+
+\paragraph{A concrete example.}
+Suppose all 10{,}979 drivers follow the rule \emph{``always accept any ride''}.
+Under this policy the idle distribution $\mu$ will be roughly proportional to demand:
+many idle drivers in Midtown, few at JFK.
+Now consider one driver sitting idle at JFK.
+Given $\mu$, she can compute her expected earnings from accepting vs.\ rejecting any offered
+ride.  If she is offered a ride to a low-demand outer-borough zone, she might find that
+\emph{rejecting} and waiting at JFK for a high-fare Manhattan run yields higher expected
+earnings --- a profitable deviation.  Since deviations are profitable, \emph{always accept}
+is \textbf{not} a Nash equilibrium.
+
+The MFNE is the policy $\pi^*$ and distribution $\mu^*$ at which \emph{no such deviation
+exists}: every driver at every zone and every time step is already best-responding.
+Concretely, $\mu^*$ in our NYC model has drivers queuing at JFK precisely because that
+is the individually rational response to the equilibrium distribution --- a self-fulfilling
+outcome that emerges without any coordination.
+
+\paragraph{Why mean-field?}
+With $N=10{,}979$ drivers each interacting pairwise, tracking the full joint state is
+intractable ($O(N^2)$ interactions).  The mean-field approximation is valid when $N$ is
+large: by the law of large numbers, one driver's action has negligible effect on the
+aggregate $\mu$, so each driver can optimize against the \emph{distribution} rather than
+against specific individuals.  The game reduces to a single-agent MDP parameterized by
+$\mu$, solved independently by every driver.
+
 % ============================================================
 \newpage
 \section{Phase 1: Synthetic Grid City}
@@ -483,6 +516,11 @@ Memory ($\pi$ tensor) & $259\times259\times1440\times4\text{ bytes}\approx 390\t
 \subsubsection{Convergence}
 
 The outer loop converged at \textbf{iteration 166} with final $\|\cdot\|_1 = 0.98$.
+An interactive map visualization of the equilibrium idle distribution, hourly demand, and
+convergence across iterations is available at:
+\begin{center}
+  \href{https://encoded-sid.com/nash-cabs/map.html}{\texttt{https://encoded-sid.com/nash-cabs/map.html}}
+\end{center}
 
 \begin{figure}[H]
   \centering
@@ -667,17 +705,17 @@ wrong at mid-horizon, which prevents convergence from any reasonable initializat
 \textbf{Component} & \textbf{File} & \textbf{Key choice} \\
 \midrule
 \multicolumn{3}{l}{\textit{Phase 1}} \\
-Grid, demand, fare          & \texttt{phase1/env.py}            & Gaussian; Manhattan dist; $\gamma=0.5$ \\
-Backward induction          & \texttt{phase1/tabular\_rl.py}    & Exact finite-horizon DP \\
-Outer loop + forward sim    & \texttt{phase1/mfg.py}            & Fictitious play $\alpha=0.05$, $\varepsilon=0.01$ \\
-Experiments + plots         & \texttt{phase1/run\_part1.py}     & 3 demand profiles \\
+Grid, demand, fare          & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase1/env.py}{\texttt{phase1/env.py}}            & Gaussian; Manhattan dist; $\gamma=0.5$ \\
+Backward induction          & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase1/tabular_rl.py}{\texttt{phase1/tabular\_rl.py}}    & Exact finite-horizon DP \\
+Outer loop + forward sim    & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase1/mfg.py}{\texttt{phase1/mfg.py}}            & Fictitious play $\alpha=0.05$, $\varepsilon=0.01$ \\
+Experiments + plots         & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase1/run_part1.py}{\texttt{phase1/run\_part1.py}}     & 3 demand profiles \\
 \midrule
 \multicolumn{3}{l}{\textit{Phase 2}} \\
-Data extraction             & \texttt{phase2/extract\_march.py} & March 11 filter; floor to minute \\
-Real environment            & \texttt{phase2/env\_real.py}      & Load preprocessed \texttt{.npy} tensors \\
-Backward induction          & \texttt{phase2/tabular\_rl\_real.py} & $P_{\mathrm{dest}}$, real fares/durations \\
-Outer loop + forward sim    & \texttt{phase2/mfg\_real.py}      & 5-cohort ride pool; $\alpha=0.02$, $\varepsilon=1.0$ \\
-Experiments + plots         & \texttt{phase2/run\_phase2.py}    & March 11; 5 output plots \\
+Data extraction             & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase2/extract_march.py}{\texttt{phase2/extract\_march.py}} & March 11 filter; floor to minute \\
+Real environment            & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase2/env_real.py}{\texttt{phase2/env\_real.py}}      & Load preprocessed \texttt{.npy} tensors \\
+Backward induction          & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase2/tabular_rl_real.py}{\texttt{phase2/tabular\_rl\_real.py}} & $P_{\mathrm{dest}}$, real fares/durations \\
+Outer loop + forward sim    & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase2/mfg_real.py}{\texttt{phase2/mfg\_real.py}}      & 5-cohort ride pool; $\alpha=0.02$, $\varepsilon=1.0$ \\
+Experiments + plots         & \href{https://github.com/sid-raj-uc/NashCab/blob/main/phase2/run_phase2.py}{\texttt{phase2/run\_phase2.py}}    & March 11; 5 output plots \\
 \bottomrule
 \end{tabular}
 \end{center}

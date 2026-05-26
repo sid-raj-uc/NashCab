@@ -148,12 +148,12 @@ def main():
         plot_heatmap(mu_avg,
                      f"{lbl}: Time-Averaged µ_idle",
                      f"{OUTPUT_DIR}/heatmap_{profile}.png",
-                     cmap='hot')
+                     cmap='YlOrBr')
 
         plot_heatmap(V[:, 0].reshape(7, 7),
                      f"{lbl}: Value Function V(z, t=0)",
                      f"{OUTPUT_DIR}/value_{profile}.png",
-                     cmap='viridis')
+                     cmap='YlGnBu')
 
         plot_heatmap(env.X.reshape(7, 7),
                      f"{lbl}: Demand X[z] (rides/step)",
